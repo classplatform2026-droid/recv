@@ -1,0 +1,6 @@
+{
+  "name": "ScreenBridge",
+  "description": "Real-time QR-paired live screen and audio streaming from mobile Chrome to desktop browsers over WebRTC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
