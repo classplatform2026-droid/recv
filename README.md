@@ -14,12 +14,12 @@ ScreenBridge is a browser-based, real-time QR-paired screen and audio streaming 
 
 ---
 
-## Requirements
+## Requirements & Browser Compatibility
 
-- **Node.js** `>= 20` (tested on Node `22.x`)
-- **HTTPS** in production / LAN testing across separate devices (Android Chrome requires a secure HTTPS context for `getDisplayMedia()` and `wss://` WebSockets)
-- **Desktop Browser**: Chrome, Edge, or Firefox
-- **Mobile Browser**: Chrome on Android (supports `getDisplayMedia()`; system/tab audio sharing availability depends on the Android OS and Chrome version)
+- **Node.js** `>= 20` (tested on Node `22.x` / `24.x`)
+- **HTTPS** in production / LAN testing across separate devices (`getDisplayMedia()`, `getUserMedia()`, and `wss://` WebSockets require a secure context)
+- **Desktop / ChromeOS Browsers (Chrome, Edge, Firefox)**: Full `getDisplayMedia()` screen + audio sharing and WebRTC receiving.
+- **Mobile Browsers (Android Chrome / iOS Safari)**: Mobile browsers do **not** implement `navigator.mediaDevices.getDisplayMedia()` for web pages (Chromium Issue #40418135). ScreenBridge automatically detects this and provides live **Camera + Microphone** WebRTC streaming (`getUserMedia()`) on mobile Chrome, while enabling full **Screen Share** on supported desktop/ChromeOS browsers.
 
 ---
 

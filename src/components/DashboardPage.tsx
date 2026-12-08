@@ -292,6 +292,12 @@ export function DashboardPage({ onNavigatePair }: DashboardPageProps) {
                   </h1>
                   <div className="flex items-center gap-2 text-xs text-slate-500">
                     <span>{connectionStatusLabel}</span>
+                    {streamMeta.captureMode && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{streamMeta.captureMode === 'camera' ? 'Camera' : 'Screen'}</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums font-mono">{activeResolutionText}</span>
                     {metrics.fps !== null && (

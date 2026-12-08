@@ -9,6 +9,8 @@ import {
 } from '../lib/webrtcStats';
 import {
   RESOLUTION_CONFIGS,
+  type CameraFacing,
+  type CaptureMode,
   type FrameRatePreset,
   type NetworkMetrics,
   type ResolutionPreset,
@@ -21,18 +23,25 @@ export interface BroadcasterHookState {
   pairingStatus: 'verifying' | 'paired' | 'invalid' | 'ended';
   hostOnline: boolean;
   streamState: StreamState;
+  captureMode: CaptureMode;
+  cameraFacing: CameraFacing;
   resolutionPreset: ResolutionPreset;
   frameRate: FrameRatePreset;
   audioEnabled: boolean;
   capturedAudioAvailable: boolean;
   displayMediaSupported: boolean;
+  userMediaSupported: boolean;
   isSecureContext: boolean;
+  isMobileBrowser: boolean;
+  isInAppBrowser: boolean;
   localStream: MediaStream | null;
   metrics: NetworkMetrics;
   errorMessage: string | null;
   statusMessage: string | null;
-  startLive: () => Promise<void>;
+  setCaptureMode: (mode: CaptureMode) => void;
+  startLive: (overrideMode?: CaptureMode) => Promise<void>;
   stopLive: () => void;
+  switchCamera: () => Promise<void>;
   toggleAudio: () => void;
   updateResolution: (preset: ResolutionPreset, fps?: FrameRatePreset) => Promise<void>;
 }
@@ -45,19 +54,35 @@ function detectDeviceName(): string {
     return 'Android Chrome';
   }
   if (/iPhone|iPad/i.test(ua)) return 'iOS Browser';
-  return 'Mobile Browser';
+  return 'Desktop Browser';
 }
 
 export function useBroadcasterSession(
   sessionId: string | null,
   token: string | null
 ): BroadcasterHookState {
+  const isSecureContext = typeof window !== 'undefined' ? window.isSecureContext : true;
+  const displayMediaSupported =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+  const userMediaSupported =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(ua);
+  const isInAppBrowser = /; wv\)|FBAN|FBAV|Instagram|Line\/|MicroMessenger/i.test(ua);
+
   const [socketConnected, setSocketConnected] = useState(false);
   const [pairingStatus, setPairingStatus] = useState<'verifying' | 'paired' | 'invalid' | 'ended'>(
     sessionId && token ? 'verifying' : 'invalid'
   );
   const [hostOnline, setHostOnline] = useState(false);
   const [streamState, setStreamState] = useState<StreamState>('idle');
+  const [captureMode, setCaptureMode] = useState<CaptureMode>(
+    displayMediaSupported ? 'screen' : 'camera'
+  );
+  const [cameraFacing, setCameraFacing] = useState<CameraFacing>('environment');
   const [resolutionPreset, setResolutionPreset] = useState<ResolutionPreset>('auto');
   const [frameRate, setFrameRate] = useState<FrameRatePreset>(30);
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -69,12 +94,6 @@ export function useBroadcasterSession(
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const isSecureContext =
-    typeof window !== 'undefined' ? window.isSecureContext : true;
-  const displayMediaSupported =
-    typeof navigator !== 'undefined' &&
-    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
-
   const socketRef = useRef<Socket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -85,10 +104,14 @@ export function useBroadcasterSession(
   const resolutionRef = useRef<ResolutionPreset>('auto');
   const frameRateRef = useRef<FrameRatePreset>(30);
   const audioEnabledRef = useRef<boolean>(true);
+  const captureModeRef = useRef<CaptureMode>(captureMode);
+  const cameraFacingRef = useRef<CameraFacing>(cameraFacing);
 
   resolutionRef.current = resolutionPreset;
   frameRateRef.current = frameRate;
   audioEnabledRef.current = audioEnabled;
+  captureModeRef.current = captureMode;
+  cameraFacingRef.current = cameraFacing;
 
   const stopStatsPolling = useCallback(() => {
     if (statsTimerRef.current) {
@@ -152,7 +175,7 @@ export function useBroadcasterSession(
               frameRate: { ideal: fps, max: fps },
             });
           } catch {
-            // Some browsers ignore dynamic resize constraints on active display tracks
+            // Some browsers ignore dynamic resize constraints on active capture tracks
           }
         }
         if (typeof nextAudioEnabled === 'boolean') {
@@ -198,17 +221,14 @@ export function useBroadcasterSession(
     }, 1500);
   }, []);
 
-  const createAndSendOffer = useCallback(
-    async (pc: RTCPeerConnection, iceRestart = false) => {
-      const offer = await pc.createOffer({ iceRestart });
-      await pc.setLocalDescription(offer);
-      socketRef.current?.emit('webrtc:offer', { sdp: pc.localDescription });
-    },
-    []
-  );
+  const createAndSendOffer = useCallback(async (pc: RTCPeerConnection, iceRestart = false) => {
+    const offer = await pc.createOffer({ iceRestart });
+    await pc.setLocalDescription(offer);
+    socketRef.current?.emit('webrtc:offer', { sdp: pc.localDescription });
+  }, []);
 
   const establishPeerConnection = useCallback(
-    async (stream: MediaStream) => {
+    async (stream: MediaStream, activeMode: CaptureMode) => {
       if (pcRef.current) {
         pcRef.current.close();
         pcRef.current = null;
@@ -240,13 +260,16 @@ export function useBroadcasterSession(
         if (state === 'connected' || iceState === 'connected' || iceState === 'completed') {
           setStreamState('live');
           setErrorMessage(null);
-          setStatusMessage('Live screen stream active.');
+          setStatusMessage(
+            activeMode === 'screen' ? 'Live screen stream active.' : 'Live camera stream active.'
+          );
           const videoTrack = stream.getVideoTracks()[0];
           const settings = videoTrack?.getSettings();
           socketRef.current?.emit('stream:status', {
             sessionId,
             state: 'live',
             meta: {
+              captureMode: activeMode,
               width: settings?.width,
               height: settings?.height,
               frameRate: settings?.frameRate ? Math.round(settings.frameRate) : frameRateRef.current,
@@ -420,62 +443,113 @@ export function useBroadcasterSession(
     };
   }, [applySenderSettings, cleanupCapture, createAndSendOffer, sessionId, token]);
 
-  const startLive = useCallback(async () => {
-    setErrorMessage(null);
-    setStatusMessage(null);
+  const startLive = useCallback(
+    async (overrideMode?: CaptureMode) => {
+      setErrorMessage(null);
+      setStatusMessage(null);
 
-    if (!displayMediaSupported) {
-      setStreamState('error');
-      setErrorMessage(
-        isSecureContext
-          ? 'This browser does not support getDisplayMedia(). Please open this link in Android Chrome (or desktop Chrome/Edge).'
-          : 'Screen sharing requires a secure HTTPS connection. Open this app over HTTPS.'
-      );
-      return;
-    }
+      const activeMode = overrideMode || captureModeRef.current;
+      if (overrideMode) {
+        setCaptureMode(overrideMode);
+      }
 
-    const cfg = RESOLUTION_CONFIGS[resolutionRef.current];
-    const fps = frameRateRef.current;
+      if (!isSecureContext) {
+        setStreamState('error');
+        setErrorMessage('Live media capture requires a secure HTTPS URL.');
+        return;
+      }
 
-    setStreamState('requesting-permission');
-    socketRef.current?.emit('stream:status', {
-      sessionId,
-      state: 'requesting-permission',
-      meta: {},
-    });
+      if (activeMode === 'screen' && !displayMediaSupported) {
+        setStreamState('error');
+        setErrorMessage(
+          'Screen capture (getDisplayMedia) is not supported by mobile browsers such as Chrome on Android. Switch to Camera + Mic mode below, or open on a desktop browser.'
+        );
+        return;
+      }
 
-    let stream: MediaStream;
-    try {
-      // Call getDisplayMedia synchronously from the click handler to preserve Android Chrome user gesture
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: cfg.maxWidth },
-          height: { ideal: cfg.maxHeight },
-          frameRate: { ideal: fps },
-        },
-        audio: audioEnabledRef.current
-          ? {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-            }
-          : false,
+      if (activeMode === 'camera' && !userMediaSupported) {
+        setStreamState('error');
+        setErrorMessage('Camera/microphone capture is unavailable in this browser.');
+        return;
+      }
+
+      const cfg = RESOLUTION_CONFIGS[resolutionRef.current];
+      const fps = frameRateRef.current;
+
+      setStreamState('requesting-permission');
+      socketRef.current?.emit('stream:status', {
+        sessionId,
+        state: 'requesting-permission',
+        meta: { captureMode: activeMode },
       });
-    } catch (err) {
-      const domErr = err as DOMException;
-      // Fallback if constraints or audio option rejected
-      if (domErr?.name === 'OverconstrainedError') {
-        try {
+
+      let stream: MediaStream;
+      try {
+        if (activeMode === 'screen') {
+          // Synchronous call in click handler to preserve browser transient user activation
           stream = await navigator.mediaDevices.getDisplayMedia({
-            video: true,
+            video: {
+              width: { ideal: cfg.maxWidth },
+              height: { ideal: cfg.maxHeight },
+              frameRate: { ideal: fps },
+            },
+            audio: audioEnabledRef.current
+              ? {
+                  echoCancellation: false,
+                  noiseSuppression: false,
+                  autoGainControl: false,
+                }
+              : false,
+          });
+        } else {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: cameraFacingRef.current },
+              width: { ideal: cfg.maxWidth },
+              height: { ideal: cfg.maxHeight },
+              frameRate: { ideal: fps },
+            },
             audio: audioEnabledRef.current,
           });
-        } catch (fallbackErr) {
-          const fbDom = fallbackErr as DOMException;
+        }
+      } catch (err) {
+        const domErr = err as DOMException;
+        if (domErr?.name === 'OverconstrainedError') {
+          try {
+            stream =
+              activeMode === 'screen'
+                ? await navigator.mediaDevices.getDisplayMedia({
+                    video: true,
+                    audio: audioEnabledRef.current,
+                  })
+                : await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: cameraFacingRef.current },
+                    audio: audioEnabledRef.current,
+                  });
+          } catch (fallbackErr) {
+            const fbDom = fallbackErr as DOMException;
+            const msg =
+              fbDom?.name === 'NotAllowedError'
+                ? 'Permission was declined or cancelled.'
+                : fbDom?.message || 'Unable to start media capture.';
+            setStreamState('error');
+            setErrorMessage(msg);
+            socketRef.current?.emit('stream:status', {
+              sessionId,
+              state: 'error',
+              meta: { errorMessage: msg },
+            });
+            return;
+          }
+        } else {
           const msg =
-            fbDom?.name === 'NotAllowedError'
-              ? 'Screen sharing permission was declined or cancelled.'
-              : fbDom?.message || 'Unable to start screen capture.';
+            domErr?.name === 'NotAllowedError'
+              ? activeMode === 'screen'
+                ? 'Screen sharing permission was cancelled or denied. Tap Start Live and allow capture.'
+                : 'Camera or microphone permission was denied. Allow access in Chrome site settings and try again.'
+              : domErr?.name === 'NotSupportedError'
+                ? 'Screen capture is not supported by this mobile browser. Use Camera + Mic mode or a desktop browser.'
+                : domErr?.message || 'Failed to acquire media stream.';
           setStreamState('error');
           setErrorMessage(msg);
           socketRef.current?.emit('stream:status', {
@@ -485,63 +559,121 @@ export function useBroadcasterSession(
           });
           return;
         }
-      } else {
-        const msg =
-          domErr?.name === 'NotAllowedError'
-            ? 'Screen sharing permission was cancelled or denied in Chrome. Tap Start Live and allow screen capture.'
-            : domErr?.name === 'NotSupportedError'
-              ? 'Screen capture is not supported by this mobile browser. Use Chrome on Android.'
-              : domErr?.message || 'Failed to acquire screen capture stream.';
-        setStreamState('error');
-        setErrorMessage(msg);
-        socketRef.current?.emit('stream:status', {
-          sessionId,
-          state: 'error',
-          meta: { errorMessage: msg },
+      }
+
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+
+      streamRef.current = stream;
+      setLocalStream(stream);
+      const hasAudio = stream.getAudioTracks().length > 0;
+      setCapturedAudioAvailable(hasAudio);
+
+      if (!audioEnabledRef.current) {
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = false;
         });
-        return;
+      }
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          cleanupCapture('stopped', 'Capture session ended by browser or system.');
+        };
+      }
+
+      setStreamState('connecting');
+      socketRef.current?.emit('stream:status', {
+        sessionId,
+        state: 'connecting',
+        meta: { captureMode: activeMode, hasAudio },
+      });
+
+      try {
+        await establishPeerConnection(stream, activeMode);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to initialize WebRTC stream.';
+        cleanupCapture('error', msg);
+        setErrorMessage(msg);
+      }
+    },
+    [
+      cleanupCapture,
+      displayMediaSupported,
+      establishPeerConnection,
+      isSecureContext,
+      sessionId,
+      userMediaSupported,
+    ]
+  );
+
+  const switchCamera = useCallback(async () => {
+    const nextFacing: CameraFacing =
+      cameraFacingRef.current === 'environment' ? 'user' : 'environment';
+    setCameraFacing(nextFacing);
+
+    if (!streamRef.current || captureModeRef.current !== 'camera' || !userMediaSupported) {
+      return;
+    }
+
+    const cfg = RESOLUTION_CONFIGS[resolutionRef.current];
+    try {
+      const newCamStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { exact: nextFacing },
+          width: { ideal: cfg.maxWidth },
+          height: { ideal: cfg.maxHeight },
+          frameRate: { ideal: frameRateRef.current },
+        },
+        audio: false,
+      });
+      const newTrack = newCamStream.getVideoTracks()[0];
+      if (!newTrack) return;
+
+      const oldTrack = streamRef.current.getVideoTracks()[0];
+      const videoSender = pcRef.current
+        ?.getSenders()
+        .find((s) => s.track && s.track.kind === 'video');
+
+      if (videoSender) {
+        await videoSender.replaceTrack(newTrack);
+      }
+
+      if (oldTrack) {
+        streamRef.current.removeTrack(oldTrack);
+        oldTrack.stop();
+      }
+      streamRef.current.addTrack(newTrack);
+      newTrack.onended = () => {
+        cleanupCapture('stopped', 'Camera capture ended.');
+      };
+      setLocalStream(new MediaStream(streamRef.current.getTracks()));
+    } catch {
+      // Fallback without exact constraint if device only has one camera
+      try {
+        const newCamStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: nextFacing },
+          audio: false,
+        });
+        const newTrack = newCamStream.getVideoTracks()[0];
+        if (!newTrack || !streamRef.current) return;
+        const oldTrack = streamRef.current.getVideoTracks()[0];
+        const videoSender = pcRef.current
+          ?.getSenders()
+          .find((s) => s.track && s.track.kind === 'video');
+        if (videoSender) await videoSender.replaceTrack(newTrack);
+        if (oldTrack) {
+          streamRef.current.removeTrack(oldTrack);
+          oldTrack.stop();
+        }
+        streamRef.current.addTrack(newTrack);
+        setLocalStream(new MediaStream(streamRef.current.getTracks()));
+      } catch {
+        setErrorMessage('Could not switch camera on this device.');
       }
     }
-
-    // Stop any previous tracks cleanly
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-    }
-
-    streamRef.current = stream;
-    setLocalStream(stream);
-    const hasAudio = stream.getAudioTracks().length > 0;
-    setCapturedAudioAvailable(hasAudio);
-
-    if (!audioEnabledRef.current) {
-      stream.getAudioTracks().forEach((t) => {
-        t.enabled = false;
-      });
-    }
-
-    // Ensure session stops cleanly when user dismisses system sharing notification or closes capture
-    const videoTrack = stream.getVideoTracks()[0];
-    if (videoTrack) {
-      videoTrack.onended = () => {
-        cleanupCapture('stopped', 'Screen sharing session ended by browser or system.');
-      };
-    }
-
-    setStreamState('connecting');
-    socketRef.current?.emit('stream:status', {
-      sessionId,
-      state: 'connecting',
-      meta: { hasAudio },
-    });
-
-    try {
-      await establishPeerConnection(stream);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to initialize WebRTC stream.';
-      cleanupCapture('error', msg);
-      setErrorMessage(msg);
-    }
-  }, [cleanupCapture, displayMediaSupported, establishPeerConnection, isSecureContext, sessionId]);
+  }, [cleanupCapture, userMediaSupported]);
 
   const stopLive = useCallback(() => {
     cleanupCapture('stopped', 'Live stream stopped.');
@@ -559,6 +691,7 @@ export function useBroadcasterSession(
         sessionId,
         state: streamRef.current ? 'live' : 'idle',
         meta: {
+          captureMode: captureModeRef.current,
           hasAudio: (streamRef.current?.getAudioTracks().length ?? 0) > 0,
           audioMuted: !next,
         },
@@ -582,18 +715,25 @@ export function useBroadcasterSession(
     pairingStatus,
     hostOnline,
     streamState,
+    captureMode,
+    cameraFacing,
     resolutionPreset,
     frameRate,
     audioEnabled,
     capturedAudioAvailable,
     displayMediaSupported,
+    userMediaSupported,
     isSecureContext,
+    isMobileBrowser,
+    isInAppBrowser,
     localStream,
     metrics,
     errorMessage,
     statusMessage,
+    setCaptureMode,
     startLive,
     stopLive,
+    switchCamera,
     toggleAudio,
     updateResolution,
   };

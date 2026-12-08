@@ -48,7 +48,12 @@ export const RESOLUTION_CONFIGS: Record<ResolutionPreset, Omit<ResolutionConfig,
   },
 };
 
+export type CaptureMode = 'screen' | 'camera';
+
+export type CameraFacing = 'environment' | 'user';
+
 export interface StreamMeta {
+  captureMode?: CaptureMode;
   width?: number;
   height?: number;
   frameRate?: number;

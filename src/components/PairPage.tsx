@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Camera,
   CheckCircle2,
+  Monitor,
   MonitorSmartphone,
   Play,
+  RefreshCw,
   ShieldCheck,
   Signal,
   Square,
@@ -32,18 +35,25 @@ export function PairPage({
     pairingStatus,
     hostOnline,
     streamState,
+    captureMode,
+    cameraFacing,
     resolutionPreset,
     frameRate,
     audioEnabled,
     capturedAudioAvailable,
     displayMediaSupported,
+    userMediaSupported,
     isSecureContext,
+    isMobileBrowser,
+    isInAppBrowser,
     localStream,
     metrics,
     errorMessage,
     statusMessage,
+    setCaptureMode,
     startLive,
     stopLive,
+    switchCamera,
     toggleAudio,
     updateResolution,
   } = useBroadcasterSession(sessionId, token);
@@ -70,10 +80,14 @@ export function PairPage({
     streamState === 'reconnecting' ||
     streamState === 'requesting-permission';
 
+  const activeSourceSupported =
+    captureMode === 'screen' ? displayMediaSupported : userMediaSupported;
+
   const canStartLive =
     pairingStatus === 'paired' &&
     socketConnected &&
-    displayMediaSupported &&
+    isSecureContext &&
+    activeSourceSupported &&
     !isLive;
 
   const handleManualSubmit = (e: React.FormEvent) => {
@@ -84,7 +98,7 @@ export function PairPage({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col pb-28">
-      {/* Compact Sticky Mobile Top App Bar (<= 56px, well below 15% cap) */}
+      {/* Compact Sticky Mobile Top App Bar */}
       <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 flex items-center justify-between gap-3">
         <button
           type="button"
@@ -96,7 +110,7 @@ export function PairPage({
         </button>
 
         <span className="text-base font-bold tracking-tight text-slate-900 truncate font-display">
-          ScreenBridge Mobile
+          ScreenBridge Broadcaster
         </span>
 
         <span
@@ -169,16 +183,48 @@ export function PairPage({
           </form>
         )}
 
-        {/* HTTPS / Browser Support Warning */}
-        {(!isSecureContext || !displayMediaSupported) && (
+        {/* HTTPS Warning */}
+        {!isSecureContext && (
           <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3 text-red-900">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
             <div className="space-y-1 text-sm">
-              <p className="font-semibold">Screen Sharing Unavailable in This Browser Context</p>
+              <p className="font-semibold">HTTPS Required for Media Capture</p>
               <p className="text-red-800 leading-relaxed">
-                {!isSecureContext
-                  ? 'Android Chrome requires a secure HTTPS URL to share your screen. Open this pairing page over HTTPS.'
-                  : 'This browser does not expose navigator.mediaDevices.getDisplayMedia(). Please open this QR link in Google Chrome on Android.'}
+                Mobile browsers block screen, camera, and microphone access on plain HTTP links.
+                Open this QR URL over HTTPS.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* In-App WebView Notice */}
+        {isSecureContext && isInAppBrowser && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-950">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-600" />
+            <div className="space-y-1 text-sm">
+              <p className="font-semibold">Opened Inside an In-App Browser</p>
+              <p className="text-amber-900 leading-relaxed">
+                For reliable WebRTC streaming, tap the menu icon and choose{' '}
+                <strong>Open in Chrome</strong>.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Honest Browser Platform Notice for Android Chrome getDisplayMedia */}
+        {isSecureContext && !displayMediaSupported && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-950">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-600" />
+            <div className="space-y-1.5 text-sm">
+              <p className="font-semibold">
+                {isMobileBrowser
+                  ? 'Mobile Browsers Do Not Expose Screen Capture'
+                  : 'Screen Capture Unsupported in This Browser'}
+              </p>
+              <p className="text-amber-900 leading-relaxed">
+                {isMobileBrowser
+                  ? 'Google Chrome on Android (and iOS Safari) does not implement navigator.mediaDevices.getDisplayMedia() for web pages. You can stream live Camera + Mic to your PC below, or open this link in a desktop/Chromebook browser for full screen sharing.'
+                  : 'This browser does not expose getDisplayMedia(). Use desktop Chrome, Edge, or Firefox for screen sharing, or switch to Camera + Mic mode below.'}
               </p>
             </div>
           </div>
@@ -244,7 +290,7 @@ export function PairPage({
                     {metrics.rttMs !== null ? ` · ${metrics.rttMs} ms` : ''}
                   </span>
                 </div>
-                <div className="bg-slate-950 rounded-xl overflow-hidden aspect-video max-h-48 flex items-center justify-center">
+                <div className="bg-slate-950 rounded-xl overflow-hidden aspect-video max-h-52 flex items-center justify-center">
                   <video
                     ref={previewVideoRef}
                     muted
@@ -253,24 +299,97 @@ export function PairPage({
                     className="w-full h-full object-contain"
                   />
                 </div>
-                <p className="text-xs text-slate-500">
-                  Audio track: {capturedAudioAvailable ? (audioEnabled ? 'Active' : 'Muted') : 'Not shared by device'}
-                </p>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs text-slate-500">
+                    Audio:{' '}
+                    {capturedAudioAvailable
+                      ? audioEnabled
+                        ? 'Active'
+                        : 'Muted'
+                      : 'Not shared'}
+                  </p>
+                  {captureMode === 'camera' && (
+                    <button
+                      type="button"
+                      onClick={switchCamera}
+                      className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>
+                        {cameraFacing === 'environment' ? 'Switch to Front' : 'Switch to Rear'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </section>
         )}
 
-        {/* Touch-First Stream Controls */}
+        {/* Touch-First Source & Stream Settings */}
         <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
-          <h2 className="text-base font-semibold text-slate-900">Stream Settings</h2>
+          <h2 className="text-base font-semibold text-slate-900">Stream Source & Settings</h2>
+
+          {/* Source Mode Selector */}
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-slate-900">Broadcast Source</p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isLive || !displayMediaSupported}
+                onClick={() => setCaptureMode('screen')}
+                className={`min-h-[52px] px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+                  captureMode === 'screen'
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Monitor className="w-4 h-4 shrink-0" />
+                  <span>Screen Share</span>
+                </div>
+                <p
+                  className={`text-[11px] mt-0.5 ${
+                    captureMode === 'screen' ? 'text-blue-100' : 'text-slate-500'
+                  }`}
+                >
+                  {displayMediaSupported ? 'getDisplayMedia()' : 'Desktop browsers only'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                disabled={isLive || !userMediaSupported}
+                onClick={() => setCaptureMode('camera')}
+                className={`min-h-[52px] px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+                  captureMode === 'camera'
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span>Camera + Mic</span>
+                </div>
+                <p
+                  className={`text-[11px] mt-0.5 ${
+                    captureMode === 'camera' ? 'text-blue-100' : 'text-slate-500'
+                  }`}
+                >
+                  {userMediaSupported ? 'Works on Android Chrome' : 'Unavailable'}
+                </p>
+              </button>
+            </div>
+          </div>
 
           {/* Audio ON/OFF Touch Control */}
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-medium text-slate-900">Share Audio</p>
               <p className="text-xs text-slate-500">
-                Include supported system or tab audio when prompted
+                {captureMode === 'screen'
+                  ? 'Include supported system or tab audio when prompted'
+                  : 'Stream microphone audio alongside camera video'}
               </p>
             </div>
             <button
@@ -334,23 +453,28 @@ export function PairPage({
         <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0" />
-            <h2 className="text-base font-semibold text-slate-900">
-              Android Chrome Permission Guide
-            </h2>
+            <h2 className="text-base font-semibold text-slate-900">Browser Permission Guide</h2>
           </div>
           <ol className="space-y-2 text-sm text-slate-600 list-decimal list-inside leading-relaxed">
             <li>
-              Tap <strong className="text-slate-900">Start Live</strong> below to open Android
-              Chrome&apos;s built-in screen capture permission prompt.
+              Tap <strong className="text-slate-900">Start Live</strong> below and grant your
+              browser&apos;s permission prompt when asked.
             </li>
             <li>
-              Select <strong className="text-slate-900">Entire screen</strong> (to mirror all apps)
-              or <strong className="text-slate-900">A single app</strong>, and toggle audio sharing
-              if your Android version supports it.
+              <strong className="text-slate-900">Screen Share</strong> uses{' '}
+              <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">
+                getDisplayMedia()
+              </code>{' '}
+              (available on desktop Chrome, Edge, Firefox, and ChromeOS).{' '}
+              <strong className="text-slate-900">Camera + Mic</strong> uses{' '}
+              <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">
+                getUserMedia()
+              </code>{' '}
+              (supported on Android Chrome).
             </li>
             <li>
-              Streaming runs live in your browser with zero recording. Closing Chrome or tapping{' '}
-              <strong className="text-slate-900">Stop Live</strong> ends screen sharing immediately.
+              Streaming runs live over WebRTC with zero recording. Closing the browser or tapping{' '}
+              <strong className="text-slate-900">Stop Live</strong> ends streaming immediately.
             </li>
           </ol>
         </section>
@@ -363,11 +487,13 @@ export function PairPage({
             <button
               type="button"
               disabled={!canStartLive}
-              onClick={startLive}
+              onClick={() => startLive()}
               className="w-full min-h-[52px] px-6 py-3 rounded-xl text-base font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:cursor-not-allowed"
             >
               <Play className="w-5 h-5 fill-current" />
-              <span>Start Live</span>
+              <span>
+                {captureMode === 'screen' ? 'Start Live Screen' : 'Start Live Camera'}
+              </span>
             </button>
           ) : (
             <button
